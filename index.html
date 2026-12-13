@@ -23,28 +23,51 @@ resize();
 window.addEventListener('resize', resize);
 
 const WORLD = 2000;
-const player = { x: WORLD / 2, y: WORLD / 2, r: 14, speed: 3, hp: 100 };
+let player, bots, bullets, trees, water, gameOver, won;
 
-const trees = [];
-for (let i = 0; i < 120; i++) {
-  trees.push({ x: Math.random() * WORLD, y: Math.random() * WORLD, r: 10 + Math.random() * 12 });
+function reset() {
+  player = { x: WORLD / 2, y: WORLD / 2, r: 14, speed: 3, hp: 100, aim: 0, cool: 0 };
+  bots = [];
+  for (let i = 0; i < 8; i++) {
+    let x, y;
+    do {
+      x = 200 + Math.random() * (WORLD - 400);
+      y = 200 + Math.random() * (WORLD - 400);
+    } while (Math.hypot(x - WORLD / 2, y - WORLD / 2) < 300);
+    bots.push({ x, y, r: 14, speed: 1.2, hp: 40, cool: 60 + Math.random() * 60 });
+  }
+  bullets = [];
+  trees = [];
+  for (let i = 0; i < 120; i++) {
+    trees.push({ x: Math.random() * WORLD, y: Math.random() * WORLD, r: 10 + Math.random() * 12 });
+  }
+  water = 0;
+  gameOver = false;
+  won = false;
 }
-
-let water = 0;
-const waterSpeed = 0.15;
+reset();
 
 const joy = { active: false, id: null, baseX: 0, baseY: 0, dx: 0, dy: 0 };
+let fireId = null;
 
 canvas.addEventListener('touchstart', (e) => {
+  e.preventDefault();
+  if (gameOver || won) { reset(); return; }
   for (const t of e.changedTouches) {
-    if (!joy.active && t.clientX < canvas.width / 2) {
-      joy.active = true; joy.id = t.identifier;
-      joy.baseX = t.clientX; joy.baseY = t.clientY;
-      joy.dx = 0; joy.dy = 0;
+    if (t.clientX < canvas.width / 2) {
+      if (!joy.active) {
+        joy.active = true; joy.id = t.identifier;
+        joy.baseX = t.clientX; joy.baseY = t.clientY;
+        joy.dx = 0; joy.dy = 0;
+      }
+    } else {
+      fireId = t.identifier;
     }
   }
-});
+}, { passive: false });
+
 canvas.addEventListener('touchmove', (e) => {
+  e.preventDefault();
   for (const t of e.changedTouches) {
     if (joy.active && t.identifier === joy.id) {
       let dx = t.clientX - joy.baseX;
@@ -55,18 +78,29 @@ canvas.addEventListener('touchmove', (e) => {
       joy.dx = dx / max; joy.dy = dy / max;
     }
   }
-});
+}, { passive: false });
+
 function endTouch(e) {
   for (const t of e.changedTouches) {
     if (t.identifier === joy.id) { joy.active = false; joy.dx = 0; joy.dy = 0; }
+    if (t.identifier === fireId) fireId = null;
   }
 }
 canvas.addEventListener('touchend', endTouch);
 canvas.addEventListener('touchcancel', endTouch);
 
 const keys = {};
-window.addEventListener('keydown', e => keys[e.key] = true);
-window.addEventListener('keyup', e => keys[e.key] = false);
+window.addEventListener('keydown', (e) => {
+  keys[e.key] = true;
+  if ((gameOver || won) && e.key === 'Enter') reset();
+});
+window.addEventListener('keyup', (e) => keys[e.key] = false);
+
+const edgeDist = (o) => Math.min(o.x, o.y, WORLD - o.x, WORLD - o.y);
+
+function shoot(owner, x, y, angle, speed, dmg) {
+  bullets.push({ x, y, vx: Math.cos(angle) * speed, vy: Math.sin(angle) * speed, owner, dmg, life: 80 });
+}
 
 function update() {
   let mx = joy.dx, my = joy.dy;
@@ -79,11 +113,53 @@ function update() {
   player.y += my * player.speed;
   player.x = Math.max(0, Math.min(WORLD, player.x));
   player.y = Math.max(0, Math.min(WORLD, player.y));
+  if (mx || my) player.aim = Math.atan2(my, mx);
 
-  water += waterSpeed;
+  // গুলি করা: সবচেয়ে কাছের বটকে নিশানা করে
+  player.cool--;
+  if ((fireId !== null || keys[' ']) && player.cool <= 0) {
+    let target = null, best = 500;
+    for (const b of bots) {
+      const d = Math.hypot(b.x - player.x, b.y - player.y);
+      if (d < best) { best = d; target = b; }
+    }
+    const ang = target ? Math.atan2(target.y - player.y, target.x - player.x) : player.aim;
+    shoot('p', player.x, player.y, ang, 9, 20);
+    player.cool = 15;
+  }
 
-  const edge = Math.min(player.x, player.y, WORLD - player.x, WORLD - player.y);
-  if (edge < water) player.hp -= 0.3;
+  // বটদের চলা আর গুলি করা
+  for (const b of bots) {
+    const d = Math.hypot(player.x - b.x, player.y - b.y);
+    const a = Math.atan2(player.y - b.y, player.x - b.x);
+    if (d > 180) { b.x += Math.cos(a) * b.speed; b.y += Math.sin(a) * b.speed; }
+    b.cool--;
+    if (d < 400 && b.cool <= 0) {
+      shoot('b', b.x, b.y, a + (Math.random() - 0.5) * 0.4, 6, 6);
+      b.cool = 70 + Math.random() * 50;
+    }
+    if (edgeDist(b) < water) b.hp -= 0.3;
+  }
+
+  // গুলির চলা আর লাগা
+  for (const bu of bullets) {
+    bu.x += bu.vx; bu.y += bu.vy; bu.life--;
+    if (bu.owner === 'p') {
+      for (const b of bots) {
+        if (Math.hypot(b.x - bu.x, b.y - bu.y) < b.r) { b.hp -= bu.dmg; bu.life = 0; break; }
+      }
+    } else if (Math.hypot(player.x - bu.x, player.y - bu.y) < player.r) {
+      player.hp -= bu.dmg; bu.life = 0;
+    }
+  }
+  bullets = bullets.filter((b) => b.life > 0);
+  bots = bots.filter((b) => b.hp > 0);
+
+  water += 0.15;
+  if (edgeDist(player) < water) player.hp -= 0.3;
+
+  if (player.hp <= 0) gameOver = true;
+  else if (bots.length === 0) won = true;
 }
 
 function draw() {
@@ -104,18 +180,36 @@ function draw() {
     ctx.beginPath(); ctx.arc(t.x, t.y, t.r, 0, Math.PI * 2); ctx.fill();
   }
 
+  // বট
+  for (const b of bots) {
+    ctx.fillStyle = '#d9534f';
+    ctx.beginPath(); ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#000'; ctx.lineWidth = 2; ctx.stroke();
+    ctx.fillStyle = '#400'; ctx.fillRect(b.x - 16, b.y - 26, 32, 4);
+    ctx.fillStyle = '#e33'; ctx.fillRect(b.x - 16, b.y - 26, 32 * Math.max(0, b.hp) / 40, 4);
+  }
+
+  // গুলি
+  for (const bu of bullets) {
+    ctx.fillStyle = bu.owner === 'p' ? '#fff27a' : '#ff9a9a';
+    ctx.beginPath(); ctx.arc(bu.x, bu.y, 4, 0, Math.PI * 2); ctx.fill();
+  }
+
+  // পানি
   ctx.fillStyle = 'rgba(40, 110, 200, 0.75)';
   ctx.fillRect(-2000, -2000, WORLD + 4000, 2000 + water);
   ctx.fillRect(-2000, WORLD - water, WORLD + 4000, 2000 + water);
   ctx.fillRect(-2000, -2000, 2000 + water, WORLD + 4000);
   ctx.fillRect(WORLD - water, -2000, 2000 + water, WORLD + 4000);
 
+  // তুমি
   ctx.fillStyle = '#f2c14e';
   ctx.beginPath(); ctx.arc(player.x, player.y, player.r, 0, Math.PI * 2); ctx.fill();
   ctx.strokeStyle = '#000'; ctx.lineWidth = 2; ctx.stroke();
 
   ctx.restore();
 
+  // জয়স্টিক
   if (joy.active) {
     ctx.strokeStyle = 'rgba(255,255,255,0.5)'; ctx.lineWidth = 3;
     ctx.beginPath(); ctx.arc(joy.baseX, joy.baseY, 50, 0, Math.PI * 2); ctx.stroke();
@@ -123,22 +217,7 @@ function draw() {
     ctx.beginPath(); ctx.arc(joy.baseX + joy.dx * 50, joy.baseY + joy.dy * 50, 20, 0, Math.PI * 2); ctx.fill();
   }
 
-  ctx.fillStyle = '#400'; ctx.fillRect(20, 20, 200, 16);
-  ctx.fillStyle = '#e33'; ctx.fillRect(20, 20, 200 * Math.max(0, player.hp) / 100, 16);
-
-  if (player.hp <= 0) {
-    ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(0, 0, canvas.width, canvas.height);
-    ctx.fillStyle = '#fff'; ctx.font = '32px sans-serif'; ctx.textAlign = 'center';
-    ctx.fillText('Game Over - রিফ্রেশ করো', canvas.width / 2, canvas.height / 2);
-  }
-}
-
-function loop() {
-  if (player.hp > 0) update();
-  draw();
-  requestAnimationFrame(loop);
-}
-loop();
-</script>
-</body>
-</html>
+  // গুলির বাটন
+  const bx = canvas.width - 90, by = canvas.height - 90;
+  ctx.fillStyle = fireId !== null ? 'rgba(255,80,80,0.8)' : 'rgba(255,80,80,0.45)';
+  ctx.beginPa
